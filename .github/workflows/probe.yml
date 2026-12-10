@@ -21,7 +21,7 @@ jobs:
           message: |
             ### ⏳ E2E run waiting for approval
             Commit `${{ env.SHA }}` needs approval before it can create production test accounts.
-            Someone other than @${{ github.actor }} must open **[the run](${{ env.RUN_URL }})** → **Review deployments** → **Approve**.
+            **[Approve here](${{ env.RUN_URL }})**: click **Review deployments** at the top of the run, tick `e2e-branch`, then **Approve and deploy**.
             Each new commit needs its own approval.
 
   probe:
@@ -46,5 +46,5 @@ jobs:
           header: e2e-approval
           message: |
             ### ✅ E2E run approved
-            Commit `${{ env.SHA }}` approved by @${{ steps.approver.outputs.login }} ([run](${{ env.RUN_URL }})).
+            Commit `${{ env.SHA }}` approved by @${{ steps.approver.outputs.login }} ([approval record](${{ env.RUN_URL }})).
             The next commit will need a new approval.
