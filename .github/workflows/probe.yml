@@ -18,6 +18,7 @@ jobs:
       - uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
         with:
           header: e2e-approval
+          recreate: true
           message: |
             ### ⏳ E2E run waiting for approval
             Commit `${{ env.SHA }}` needs approval before it can create production test accounts.
@@ -44,6 +45,7 @@ jobs:
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
         with:
           header: e2e-approval
+          recreate: true
           message: |
             ### ✅ E2E run approved
             Commit `${{ env.SHA }}` approved by @${{ steps.approver.outputs.login }} ([approval record](${{ env.RUN_URL }})).
