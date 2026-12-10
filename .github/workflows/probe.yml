@@ -5,8 +5,28 @@ on:
 permissions:
   id-token: write
   contents: read
+  actions: read
+  pull-requests: write
+env:
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
+  request-approval:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: e2e-approval
+          message: |
+            ### ⏳ E2E run waiting for approval
+            Commit `${{ env.SHA }}` needs approval before it can create production test accounts.
+            Someone other than @${{ github.actor }} must open **[the run](${{ env.RUN_URL }})** → **Review deployments** → **Approve**.
+            Each new commit needs its own approval.
+
   probe:
+    needs: request-approval
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     environment: e2e-branch
     steps:
@@ -15,3 +35,16 @@ jobs:
           tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=probe" | jq -r .value)
           p=$(echo "$tok" | cut -d. -f2 | tr '_-' '/+'); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
           echo "$p" | base64 -d | jq '{environment, sha, ref, event_name, run_id, run_attempt}'
+      - name: Find approver
+        id: approver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "login=$(gh api repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/approvals -q '.[-1].user.login')" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'pull_request'
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: e2e-approval
+          message: |
+            ### ✅ E2E run approved
+            Commit `${{ env.SHA }}` approved by @${{ steps.approver.outputs.login }} ([run](${{ env.RUN_URL }})).
+            The next commit will need a new approval.
