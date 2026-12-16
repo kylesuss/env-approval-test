@@ -1,6 +1,6 @@
 name: handoff-test
 
-# Can an approved job hand credentials to a later job without the later job needing approval?
+# Can an approved job hand credentials to a later job without them reaching any log?
 on:
   workflow_dispatch:
 
@@ -9,16 +9,21 @@ jobs:
     runs-on: ubuntu-latest
     environment: chain-test
     outputs:
-      plain: ${{ steps.make.outputs.plain }}
-      masked: ${{ steps.make.outputs.masked }}
+      sealed: ${{ steps.make.outputs.sealed }}
     steps:
       - id: make
+        env:
+          HANDOFF_KEY: ${{ secrets.E2E_HANDOFF_KEY }}
         run: |
-          plain="plain-$(openssl rand -hex 6)"
-          masked="masked-$(openssl rand -hex 6)"
-          echo "::add-mask::${masked}"
-          echo "plain=${plain}" >> "$GITHUB_OUTPUT"
-          echo "masked=${masked}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          email="probe-$(openssl rand -hex 6)@example.com"
+          password="pw-$(openssl rand -hex 12)"
+          echo "::add-mask::${email}"
+          echo "::add-mask::${password}"
+          echo "account side email sha: $(printf %s "$email" | sha256sum | cut -c1-12)"
+          sealed=$(jq -cn --arg email "$email" --arg password "$password" '{email: $email, password: $password}' \
+            | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:HANDOFF_KEY | base64 -w0)
+          echo "sealed=${sealed}" >> "$GITHUB_OUTPUT"
 
   build:
     runs-on: ubuntu-latest
@@ -29,11 +34,26 @@ jobs:
     needs: [account, build]
     runs-on: ubuntu-latest
     steps:
-      - env:
-          PLAIN: ${{ needs.account.outputs.plain }}
-          MASKED: ${{ needs.account.outputs.masked }}
+      - id: unseal
+        env:
+          HANDOFF_KEY: ${{ secrets.E2E_HANDOFF_KEY }}
+          SEALED: ${{ needs.account.outputs.sealed }}
         run: |
-          echo "plain length: ${#PLAIN}"
-          echo "masked length: ${#MASKED}"
-          echo "::add-mask::${PLAIN}"
-          echo "after masking, plain prints as: ${PLAIN}"
+          set -euo pipefail
+          creds=$(base64 -d <<<"$SEALED" | openssl enc -d -aes-256-cbc -pbkdf2 -pass env:HANDOFF_KEY)
+          email=$(jq -er .email <<<"$creds")
+          password=$(jq -er .password <<<"$creds")
+          echo "::add-mask::${email}"
+          echo "::add-mask::${password}"
+          echo "test side email sha: $(printf %s "$email" | sha256sum | cut -c1-12)"
+          {
+            echo "email=${email}"
+            echo "password=${password}"
+          } >> "$GITHUB_OUTPUT"
+
+      - env:
+          EMAIL: ${{ steps.unseal.outputs.email }}
+          PASSWORD: ${{ steps.unseal.outputs.password }}
+        run: |
+          echo "email length ${#EMAIL}, password length ${#PASSWORD}"
+          echo "email prints as: ${EMAIL}"
