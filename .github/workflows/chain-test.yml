@@ -1,0 +1,24 @@
+name: chain-test
+
+# Does one approval of `gate` also cover `test`, which reaches the same environment later?
+on:
+  workflow_dispatch:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    environment: chain-test
+    steps:
+      - run: echo "gate approved at $(date -u +%T)"
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 120 && echo "build done at $(date -u +%T)"
+
+  test:
+    needs: [gate, build]
+    runs-on: ubuntu-latest
+    environment: chain-test
+    steps:
+      - run: echo "test started at $(date -u +%T)"
