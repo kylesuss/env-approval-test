@@ -1,0 +1,42 @@
+name: label-test
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  who:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-e2e'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Who started this run
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SENDER: ${{ github.event.sender.login }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          echo "actor=$ACTOR"
+          echo "triggering_actor=$TRIGGERING_ACTOR"
+          echo "label sender=$SENDER"
+          echo "pr author=$PR_AUTHOR"
+          echo "run_attempt=$RUN_ATTEMPT"
+
+  gated:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-e2e'
+    runs-on: ubuntu-latest
+    environment: label-test
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Print OIDC claims
+        run: |
+          set -euo pipefail
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=label-test" | jq -r .value)
+          p=$(cut -d. -f2 <<<"$tok" | tr '_-' '/+'); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
+          base64 -d <<<"$p" | jq 'del(.jti)'
