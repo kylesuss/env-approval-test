@@ -1,0 +1,39 @@
+name: handoff-test
+
+# Can an approved job hand credentials to a later job without the later job needing approval?
+on:
+  workflow_dispatch:
+
+jobs:
+  account:
+    runs-on: ubuntu-latest
+    environment: chain-test
+    outputs:
+      plain: ${{ steps.make.outputs.plain }}
+      masked: ${{ steps.make.outputs.masked }}
+    steps:
+      - id: make
+        run: |
+          plain="plain-$(openssl rand -hex 6)"
+          masked="masked-$(openssl rand -hex 6)"
+          echo "::add-mask::${masked}"
+          echo "plain=${plain}" >> "$GITHUB_OUTPUT"
+          echo "masked=${masked}" >> "$GITHUB_OUTPUT"
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 30
+
+  test:
+    needs: [account, build]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          PLAIN: ${{ needs.account.outputs.plain }}
+          MASKED: ${{ needs.account.outputs.masked }}
+        run: |
+          echo "plain length: ${#PLAIN}"
+          echo "masked length: ${#MASKED}"
+          echo "::add-mask::${PLAIN}"
+          echo "after masking, plain prints as: ${PLAIN}"
