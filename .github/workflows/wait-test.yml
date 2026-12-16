@@ -1,0 +1,67 @@
+name: wait-test
+
+# Approved matrix jobs start with the build, then wait for their platform's artifact.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, android]
+    steps:
+      - run: |
+          if [[ "${{ matrix.platform }}" == android ]]; then sleep 60; echo "android build fails"; exit 1; fi
+          sleep 120
+          echo "binary for ${{ matrix.platform }}" > "$RUNNER_TEMP/app.bin"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-${{ matrix.platform }}
+          path: ${{ runner.temp }}/app.bin
+          retention-days: 1
+
+  test:
+    name: test (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    environment: chain-test
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, android]
+    steps:
+      - name: Wait for build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          echo "approved, waiting from $(date -u +%T)"
+          for _ in $(seq 1 120); do
+            if [[ $(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?name=app-$PLATFORM" --jq '.total_count') -gt 0 ]]; then
+              echo "artifact ready at $(date -u +%T)"
+              exit 0
+            fi
+            conclusion=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+              --jq ".jobs[] | select(.name == \"build ($PLATFORM)\") | .conclusion // empty")
+            if [[ -n "$conclusion" ]]; then
+              echo "::error::build ($PLATFORM) finished as $conclusion without uploading a binary."
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::Timed out waiting for build ($PLATFORM)."
+          exit 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: app-${{ matrix.platform }}
+          path: ${{ runner.temp }}/binary
+
+      - run: cat "$RUNNER_TEMP/binary/app.bin"
