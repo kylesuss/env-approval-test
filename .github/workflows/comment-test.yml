@@ -1,0 +1,239 @@
+name: Comment test
+
+# Mirrors apps' mobile-e2e.yml comment flow (COR-354) with stub build/test steps.
+# iOS passes with a fake Device Cloud link; Android sleeps past the 1-minute job timeout.
+on:
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  request-approval:
+    if: github.event.label.name == 'mobile-e2e'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove label and write comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/mobile-e2e" > /dev/null || true
+          printf '%s\n' "👉 **Mobile E2E needs a second engineer to approve it:** [**Review deployments**]($RUN_URL)" > "$RUNNER_TEMP/mobile-e2e-comment.md"
+
+      - name: Comment on PR
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: mobile-e2e
+          recreate: true
+          path: ${{ runner.temp }}/mobile-e2e-comment.md
+
+  test:
+    if: github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login
+    name: test (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    environment: chain-test
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, android]
+    steps:
+      - name: Write approved comment
+        if: github.event_name == 'pull_request' && matrix.platform == 'ios'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          printf '%s\n' "⏳ **Mobile E2E is running.** [View run]($RUN_URL)" > "$RUNNER_TEMP/mobile-e2e-comment.md"
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request' && matrix.platform == 'ios'
+        continue-on-error: true
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: mobile-e2e
+          recreate: true
+          path: ${{ runner.temp }}/mobile-e2e-comment.md
+
+      - name: Run flows on Device Cloud (stub)
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          fake_dcd() {
+            echo "Uploading..."
+            if [[ "$PLATFORM" == ios ]]; then
+              sleep 20
+              echo "    results       https://console.devicecloud.dev/results?upload=fake-ios&result=1"
+              echo "1m 52s    passed  ./ios.yaml"
+            else
+              sleep 90
+            fi
+          }
+          fake_dcd | tee "$RUNNER_TEMP/dcd-output.txt"
+
+      - name: Save results link
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          # tee creates this as soon as dcd starts, so its absence means no flow ran.
+          if [[ -f "$RUNNER_TEMP/dcd-output.txt" ]]; then
+            touch "$RUNNER_TEMP/result/ran"
+          fi
+          grep -o -m1 'https://console\.devicecloud\.dev/results?[^[:space:]]*' "$RUNNER_TEMP/dcd-output.txt" \
+            > "$RUNNER_TEMP/result/url.txt" 2>/dev/null || true
+
+      - name: Upload results link
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-e2e-result-${{ matrix.platform }}
+          path: ${{ runner.temp }}/result
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Recreates the PR comment with each platform's result, or deletes it after a cancel.
+  report:
+    needs: test
+    if: always() && github.event_name == 'pull_request' && github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      pull-requests: write
+    steps:
+      # A newer label run has already replaced the comment with its own run link; leave it alone.
+      - name: Check this run still owns the comment
+        id: owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.body | contains("Sticky Pull Request Commentmobile-e2e -->")) | .id' | tail -1)
+          body=""
+          if [[ -n "$id" ]]; then
+            body=$(gh api "repos/$REPO/issues/comments/$id" --jq '.body')
+          fi
+          # No comment found (or an API error) posts anyway, so the result isn't lost.
+          if [[ -n "$body" && "$body" != *"/actions/runs/$RUN_ID)"* ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$body" ]]; then
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+          fi
+          echo "PROBE owner: id=$id owned=$([[ -n "$body" && "$body" == *"/actions/runs/$RUN_ID)"* ]] && echo yes || echo no)"
+
+      - name: Download results links
+        if: steps.owner.outputs.skip != 'true'
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: mobile-e2e-result-*
+          path: ${{ runner.temp }}/results
+
+      - name: Write result comment
+        id: result
+        if: steps.owner.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COMMIT_URL: ${{ github.event.pull_request.html_url }}/commits/${{ github.event.pull_request.head.sha }}
+          RESULTS_DIR: ${{ runner.temp }}/results
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[] | [.name, (.conclusion // ""), .id] | @tsv')
+          passed=0
+          failed=0
+          canceled=0
+          rows=""
+          for platform in ios android; do
+            label=$([[ "$platform" == ios ]] && echo iOS || echo Android)
+            conclusion=$(awk -F'\t' -v name="test ($platform)" '$1 == name { print $2 }' <<<"$jobs")
+            job_id=$(awk -F'\t' -v name="test ($platform)" '$1 == name { print $3 }' <<<"$jobs")
+            # A job that hits timeout-minutes is also "cancelled"; only its annotation tells them apart.
+            if [[ "$conclusion" == cancelled ]]; then
+              annotations=$(gh api "repos/$REPO/check-runs/$job_id/annotations" --jq '.[].message' || true)
+              if [[ "$annotations" == *"exceeded the maximum execution time"* ]]; then
+                conclusion=timed_out
+              fi
+            fi
+            # A rejected approval, a moved PR or a failed build also fails the job before any flow runs.
+            ran=$([[ -f "$RESULTS_DIR/mobile-e2e-result-$platform/ran" ]] && echo true || echo false)
+            case "$conclusion" in
+              success) result="✅ Passed"; passed=$((passed + 1)) ;;
+              failure)
+                if [[ "$ran" == true ]]; then
+                  result="❌ Failed"
+                  failed=$((failed + 1))
+                else
+                  result="⚪ Didn't run"
+                fi
+                ;;
+              timed_out) result="⏱ Timed out" ;;
+              cancelled) result="⚪ Canceled"; canceled=$((canceled + 1)) ;;
+              *) result="⚪ Didn't run" ;;
+            esac
+            url=$(cat "$RESULTS_DIR/mobile-e2e-result-$platform/url.txt" 2>/dev/null || true)
+            link=$([[ -n "$url" ]] && echo "[Device Cloud]($url)" || echo "—")
+            rows="$rows
+          | $label | $result | $link |"
+          done
+          # A canceled run has no result to report, so its comment is deleted instead.
+          if [[ "$canceled" -gt 0 ]]; then
+            echo "canceled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$passed" -eq 2 ]]; then
+            title="✅ **Mobile E2E passed**"
+          elif [[ "$failed" -gt 0 ]]; then
+            title="❌ **Mobile E2E failed**"
+          else
+            title="⚠️ **Mobile E2E didn't finish**"
+          fi
+          printf '%s\n' "$title on commit [\`${HEAD_SHA:0:7}\`]($COMMIT_URL). [View run]($RUN_URL)
+
+          | Platform | Result | Results |
+          | --- | --- | --- |$rows
+
+          Add the \`mobile-e2e\` label again to run again." > "$RUNNER_TEMP/mobile-e2e-comment.md"
+
+      - name: Comment on PR
+        if: steps.owner.outputs.skip != 'true' && steps.result.outputs.canceled != 'true'
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: mobile-e2e
+          recreate: true
+          path: ${{ runner.temp }}/mobile-e2e-comment.md
+
+      # By the ID found above, so a newer run's comment posted since then can't be deleted.
+      - name: Delete comment
+        if: steps.owner.outputs.id != '' && steps.result.outputs.canceled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMENT_ID: ${{ steps.owner.outputs.id }}
+        run: gh api -X DELETE "repos/$REPO/issues/comments/$COMMENT_ID"
