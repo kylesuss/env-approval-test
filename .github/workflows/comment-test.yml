@@ -125,7 +125,7 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  # Recreates the PR comment with each platform's result, including after a cancel.
+  # Recreates the PR comment with each platform's result, or deletes it after a cancel.
   report:
     needs: test
     if: always() && github.event_name == 'pull_request' && github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login
@@ -166,6 +166,7 @@ jobs:
           path: ${{ runner.temp }}/results
 
       - name: Write result comment
+        id: result
         if: steps.owner.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -205,12 +206,15 @@ jobs:
             rows="$rows
           | $label | $result | $link |"
           done
+          # A canceled run has no result to report, so its comment is deleted instead.
+          if [[ "$canceled" -gt 0 ]]; then
+            echo "canceled=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$passed" -eq 2 ]]; then
             title="✅ **Mobile E2E passed**"
           elif [[ "$failed" -gt 0 ]]; then
             title="❌ **Mobile E2E failed**"
-          elif [[ "$canceled" -gt 0 ]]; then
-            title="⚪ **Mobile E2E was canceled**"
           else
             title="⚠️ **Mobile E2E didn't finish**"
           fi
@@ -222,9 +226,16 @@ jobs:
           Add the \`mobile-e2e\` label again to run again." > "$RUNNER_TEMP/mobile-e2e-comment.md"
 
       - name: Comment on PR
-        if: steps.owner.outputs.skip != 'true'
+        if: steps.owner.outputs.skip != 'true' && steps.result.outputs.canceled != 'true'
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
         with:
           header: mobile-e2e
           recreate: true
           path: ${{ runner.temp }}/mobile-e2e-comment.md
+
+      - name: Delete comment
+        if: steps.owner.outputs.skip != 'true' && steps.result.outputs.canceled == 'true'
+        uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
+        with:
+          header: mobile-e2e
+          delete: true
