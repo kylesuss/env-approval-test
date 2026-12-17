@@ -1,0 +1,37 @@
+name: Timeout probe
+
+# How does a downstream always() job see a job timeout vs a manual cancel?
+on:
+  push:
+    branches: [timeout-probe]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: sleep 150
+
+  report:
+    needs: slow
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          NEEDS_RESULT: ${{ needs.slow.result }}
+          CANCELLED: ${{ cancelled() }}
+        run: |
+          echo "PROBE needs.slow.result=$NEEDS_RESULT cancelled()=$CANCELLED"
+          echo "PROBE run=$(gh api repos/$REPO/actions/runs/$RUN_ID --jq '"\(.status)/\(.conclusion)"')"
+          echo "PROBE jobs=$(gh api repos/$REPO/actions/runs/$RUN_ID/jobs --jq '[.jobs[] | "\(.name):\(.conclusion)"] | join(",")')"
+
+      - name: Default step
+        run: echo "PROBE default step ran"
