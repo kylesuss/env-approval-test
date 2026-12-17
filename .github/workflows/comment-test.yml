@@ -74,6 +74,7 @@ jobs:
           printf '%s\n' "⏳ **Mobile E2E is running:** approved$by. [View run]($RUN_URL)
 
           Testing commit [\`${HEAD_SHA:0:7}\`]($COMMIT_URL) on iOS and Android." > "$RUNNER_TEMP/mobile-e2e-comment.md"
+          echo "PROBE BODY:"; cat "$RUNNER_TEMP/mobile-e2e-comment.md"
 
       - name: Comment on PR
         if: github.event_name == 'pull_request' && matrix.platform == 'ios'
