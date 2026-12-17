@@ -27,11 +27,18 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           NEEDS_RESULT: ${{ needs.slow.result }}
-          CANCELLED: ${{ cancelled() }}
         run: |
-          echo "PROBE needs.slow.result=$NEEDS_RESULT cancelled()=$CANCELLED"
+          echo "PROBE needs.slow.result=$NEEDS_RESULT"
           echo "PROBE run=$(gh api repos/$REPO/actions/runs/$RUN_ID --jq '"\(.status)/\(.conclusion)"')"
           echo "PROBE jobs=$(gh api repos/$REPO/actions/runs/$RUN_ID/jobs --jq '[.jobs[] | "\(.name):\(.conclusion)"] | join(",")')"
 
       - name: Default step
         run: echo "PROBE default step ran"
+
+      - name: Cancelled step
+        if: cancelled()
+        run: echo "PROBE cancelled() is true"
+
+      - name: Not cancelled step
+        if: ${{ !cancelled() }}
+        run: echo "PROBE cancelled() is false"
