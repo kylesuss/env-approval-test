@@ -109,6 +109,10 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         run: |
           mkdir -p "$RUNNER_TEMP/result"
+          # tee creates this as soon as dcd starts, so its absence means no flow ran.
+          if [[ -f "$RUNNER_TEMP/dcd-output.txt" ]]; then
+            touch "$RUNNER_TEMP/result/ran"
+          fi
           grep -o -m1 'https://console\.devicecloud\.dev/results?[^[:space:]]*' "$RUNNER_TEMP/dcd-output.txt" \
             > "$RUNNER_TEMP/result/url.txt" 2>/dev/null || true
 
@@ -121,17 +125,40 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  # Recreates the PR comment with each platform's result. Skipped when a newer label run cancels this one.
+  # Recreates the PR comment with each platform's result, including after a cancel.
   report:
     needs: test
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login }}
+    if: always() && github.event_name == 'pull_request' && github.event.label.name == 'mobile-e2e' && github.triggering_actor == github.event.pull_request.user.login
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: read
       pull-requests: write
     steps:
+      # A newer label run has already replaced the comment with its own run link; leave it alone.
+      - name: Check this run still owns the comment
+        id: owner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.body | contains("Sticky Pull Request Commentmobile-e2e -->")) | .id' | tail -1)
+          body=""
+          if [[ -n "$id" ]]; then
+            body=$(gh api "repos/$REPO/issues/comments/$id" --jq '.body')
+          fi
+          # No comment found (or an API error) posts anyway, so the result isn't lost.
+          if [[ -n "$body" && "$body" != *"/actions/runs/$RUN_ID)"* ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "PROBE owner: id=$id skip=$(grep -c skip=true "$GITHUB_OUTPUT" || true)"
+
       - name: Download results links
+        if: steps.owner.outputs.skip != 'true'
         uses: actions/download-artifact@v8
         continue-on-error: true
         with:
@@ -139,6 +166,7 @@ jobs:
           path: ${{ runner.temp }}/results
 
       - name: Write result comment
+        if: steps.owner.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -150,28 +178,41 @@ jobs:
         run: |
           set -euo pipefail
           jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv')
-          all_passed=true
+          passed=0
+          failed=0
+          canceled=0
           rows=""
           for platform in ios android; do
             label=$([[ "$platform" == ios ]] && echo iOS || echo Android)
             conclusion=$(awk -F'\t' -v name="test ($platform)" '$1 == name { print $2 }' <<<"$jobs")
+            # A rejected approval, a moved PR or a failed build also fails the job before any flow runs.
+            ran=$([[ -f "$RESULTS_DIR/mobile-e2e-result-$platform/ran" ]] && echo true || echo false)
             case "$conclusion" in
-              success) result="✅ Passed" ;;
-              failure) result="❌ Failed" ;;
-              cancelled) result="⚪ Canceled" ;;
-              "") result="⚪ Didn't run" ;;
-              *) result="⚪ $conclusion" ;;
+              success) result="✅ Passed"; passed=$((passed + 1)) ;;
+              failure)
+                if [[ "$ran" == true ]]; then
+                  result="❌ Failed"
+                  failed=$((failed + 1))
+                else
+                  result="⚪ Didn't run"
+                fi
+                ;;
+              cancelled) result="⚪ Canceled"; canceled=$((canceled + 1)) ;;
+              *) result="⚪ Didn't run" ;;
             esac
-            [[ "$conclusion" == success ]] || all_passed=false
             url=$(cat "$RESULTS_DIR/mobile-e2e-result-$platform/url.txt" 2>/dev/null || true)
             link=$([[ -n "$url" ]] && echo "[Device Cloud]($url)" || echo "—")
             rows="$rows
           | $label | $result | $link |"
           done
-          if [[ "$all_passed" == true ]]; then
+          if [[ "$passed" -eq 2 ]]; then
             title="✅ **Mobile E2E passed**"
-          else
+          elif [[ "$failed" -gt 0 ]]; then
             title="❌ **Mobile E2E failed**"
+          elif [[ "$canceled" -gt 0 ]]; then
+            title="⚪ **Mobile E2E was canceled**"
+          else
+            title="⚠️ **Mobile E2E didn't finish**"
           fi
           printf '%s\n' "$title on commit [\`${HEAD_SHA:0:7}\`]($COMMIT_URL). [View run]($RUN_URL)
 
@@ -181,6 +222,7 @@ jobs:
           Add the \`mobile-e2e\` label again to run again." > "$RUNNER_TEMP/mobile-e2e-comment.md"
 
       - name: Comment on PR
+        if: steps.owner.outputs.skip != 'true'
         uses: marocchino/sticky-pull-request-comment@0ea0beb66eb9baf113663a64ec522f60e49231c0 # v3.0.4 - 04/10/2026
         with:
           header: mobile-e2e
